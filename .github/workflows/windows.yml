@@ -2,7 +2,7 @@ name: build
 on:
   push:
     branches: ['**']
-  workflow_dispatch:      # publishing starts here and nowhere else: a person types the version, and approves it once more (environment "release")
+  workflow_dispatch:      # publishing starts here and nowhere else: a person types the version, and approves it once more (environment "ASB")
     inputs:
       publish_version:
         description: "Only to publish: type the exact version (like 1.0.1). Leave empty to only build and test."
@@ -277,7 +277,7 @@ jobs:
   release:
     needs: [build, mac]
     if: needs.build.outputs.release == 'true'
-    environment: release      # in the repository's settings this waits until the owner approves
+    environment: ASB          # in the repository's settings this waits until the owner approves
     permissions:
       contents: write         # only this job may write
     runs-on: ubuntu-latest
