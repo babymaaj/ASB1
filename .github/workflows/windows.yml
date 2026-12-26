@@ -2,10 +2,13 @@ name: build
 on:
   push:
     branches: ['**']
-    tags: ['v*']          # pushing a tag like v0.5.0 builds AND publishes a GitHub Release
-  workflow_dispatch:
+  workflow_dispatch:      # publishing starts here and nowhere else: a person types the version, and approves it once more (environment "release")
+    inputs:
+      publish_version:
+        description: "Only to publish: type the exact version (like 1.0.1). Leave empty to only build and test."
+        default: ""
 permissions:
-  contents: write         # screenshots branch + releases
+  contents: read
 jobs:
   build:
     name: windows
@@ -22,18 +25,19 @@ jobs:
       - name: Version
         id: ver
         shell: bash
+        env: { WANTED: "${{ inputs.publish_version }}" }
         run: |
           v=$(grep -oP 'project\(ASB VERSION \K[0-9.]+' CMakeLists.txt)
           echo "version=$v" >> "$GITHUB_OUTPUT"
-          # release when: a v* tag is pushed, OR a commit on main says [release] in its message
+          # publish only when a person started this by hand, on main, and typed the version that is in the code
           rel=false
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then rel=true; fi
-          if [[ "$GITHUB_REF" == refs/heads/main ]] && git log -1 --format=%B | grep -q '\[release\]'; then rel=true; fi
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && -n "$WANTED" ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "::error::publishing only works from main"; exit 1; }
+            [[ "$WANTED" == "$v" ]] || { echo "::error::you typed a version that is not the one in CMakeLists.txt ($v)"; exit 1; }
+            rel=true
+          fi
           echo "release=$rel" >> "$GITHUB_OUTPUT"
           echo "tag=v$v" >> "$GITHUB_OUTPUT"
-          if [[ "$GITHUB_REF" == refs/tags/v* && "${GITHUB_REF#refs/tags/v}" != "$v"* ]]; then
-            echo "::error::tag ${GITHUB_REF#refs/tags/} does not match CMake version $v"; exit 1
-          fi
       - name: Configure
         shell: bash
         run: |
@@ -68,7 +72,7 @@ jobs:
           P=$(find build -name asb_probe.exe | head -1); echo "probe: $P"
           "$P" list 2>&1 | tee out/probe-log.txt
           "$P" 0 3 2>&1 | tee -a out/probe-log.txt
-      - name: UI screenshots (real Windows) -> ci-screenshots branch
+      - name: UI screenshots (real Windows), kept with this run
         if: github.ref == 'refs/heads/main'
         continue-on-error: true
         shell: bash
@@ -79,11 +83,9 @@ jobs:
           ASB_PREVIEW_PAGE=settings "$E" ui-settings.bmp 2500 || true
           ls -la ui*.bmp || exit 0
           mkdir shots && mv ui*.bmp shots/
-          cd shots
-          git init -q && git checkout -q -b ci-screenshots
-          git config user.name "ci" && git config user.email "ci@users.noreply.github.com"
-          git add -A && git commit -qm "UI screenshots for ${GITHUB_SHA}"
-          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" ci-screenshots
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main'
+        with: { name: pictures-windows, path: shots, if-no-files-found: ignore }
       - name: Tests (core + state)
         shell: bash
         run: |
@@ -218,7 +220,7 @@ jobs:
         run: |
           set -o pipefail
           ctest --test-dir build -C Release --output-on-failure 2>&1 | tee out/test-log.txt
-      - name: UI screenshots (real macOS) -> ci-screenshots-mac branch
+      - name: UI screenshots (real macOS), kept with this run
         if: github.ref == 'refs/heads/main'
         continue-on-error: true
         run: |
@@ -228,11 +230,9 @@ jobs:
           ASB_PREVIEW_PAGE=settings "$E" ui-settings.png 2500 || true
           ls -la ui*.png || exit 0
           mkdir shots && mv ui*.png shots/
-          cd shots
-          git init -q && git checkout -q -b ci-screenshots-mac
-          git config user.name "ci" && git config user.email "ci@users.noreply.github.com"
-          git add -A && git commit -qm "macOS UI screenshots for ${GITHUB_SHA}"
-          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" ci-screenshots-mac
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main'
+        with: { name: pictures-mac, path: shots, if-no-files-found: ignore }
       - name: Surface errors as annotations
         if: failure()
         run: |
@@ -277,6 +277,9 @@ jobs:
   release:
     needs: [build, mac]
     if: needs.build.outputs.release == 'true'
+    environment: release      # in the repository's settings this waits until the owner approves
+    permissions:
+      contents: write         # only this job may write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
